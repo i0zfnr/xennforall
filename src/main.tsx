@@ -61,6 +61,7 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import './style.css';
+import Lenis from 'lenis';
 import brandIcon from './assets/icon.png';
 import { FilePreview } from './FilePreview';
 import CommandPalette from './CommandPalette';
@@ -176,6 +177,24 @@ const tools: Tool[] = [
   { id: 'markdown_studio', name: 'Markdown Document Studio', description: 'Write and preview rich formatted documents with GitHub-flavored Markdown. Export clean HTML or print to PDF.', category: 'PDF tools', icon: FileText, color: 'orange', tag: 'DOCS', formats: 'MD, HTML, PDF' }
 ];
 
+type GroupKey = 'PDF & Docs' | 'Image & Photo' | 'Audio' | 'Video' | 'Dev & Security';
+
+const groupMembers = {
+  Audio: ['audiorecorder', 'audiocutter', 'audioshift', 'audiomerge', 'audioreverb', 'audio_eq', 'audio_8d', 'audio_gate'],
+  Video: ['status_hd', 'tiktok', 'livephoto', 'audioextract', 'cinematic', 'videotogif', 'screenrecord', 'video_captions'],
+  'Dev & Security': ['encrypt', 'redact', 'pdf_metadata', 'hash_verifier', 'exifcleaner', 'faceblur', 'qrstudio', 'svgoptimize', 'json_studio', 'base64_studio', 'code_to_img'],
+} as const;
+
+const groupOrder: GroupKey[] = ['PDF & Docs', 'Image & Photo', 'Audio', 'Video', 'Dev & Security'];
+
+function groupOf(tool: Tool): GroupKey {
+  for (const key of groupOrder) {
+    const members = groupMembers[key as keyof typeof groupMembers];
+    if (members && (members as readonly string[]).includes(tool.id)) return key;
+  }
+  return tool.category === 'PDF tools' ? 'PDF & Docs' : 'Image & Photo';
+}
+
 function download(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -195,6 +214,63 @@ async function loadImage(file: File) {
   } finally {
     URL.revokeObjectURL(url);
   }
+}
+
+const MAX_BACKGROUND_PIXELS = 4096;
+let backgroundAttempt = 0;
+
+async function shrinkForBackgroundRemoval(file: File): Promise<Blob> {
+  const img = await loadImage(file);
+  const longest = Math.max(img.naturalWidth, img.naturalHeight);
+  if (longest <= MAX_BACKGROUND_PIXELS) return file;
+  const scale = MAX_BACKGROUND_PIXELS / longest;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(img.naturalWidth * scale);
+  canvas.height = Math.round(img.naturalHeight * scale);
+  canvas.getContext('2d')!.drawImage(img, 0, 0, canvas.width, canvas.height);
+  return new Promise<Blob>((resolve, reject) =>
+    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('This image could not be resized for background removal.'))), 'image/png')
+  );
+}
+
+function backgroundProgressLabel(key: string) {
+  if (key.startsWith('fetch')) return 'Downloading the AI model';
+  if (key.includes('decode')) return 'Reading your image';
+  if (key.includes('inference')) return 'Finding your subject';
+  if (key.includes('mask')) return 'Tracing the edges';
+  return 'Saving the cutout';
+}
+
+async function removeImageBackground(file: File, onProgress: (label: string) => void): Promise<Blob> {
+  const { removeBackground } = await import('@imgly/background-removal');
+  const input = await shrinkForBackgroundRemoval(file);
+  let lastError: unknown;
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await removeBackground(input, {
+        device: 'cpu',
+        model: 'isnet_quint8',
+        // The package memoizes its model session on the serialized config, so a failed
+        // download would be replayed forever. A changing fetchArgs value gives each retry
+        // a clean session; fetched chunks still come from the browser cache.
+        fetchArgs: { cache: 'force-cache', xennAttempt: backgroundAttempt++ },
+        progress: (key, current, total) => {
+          onProgress(`${backgroundProgressLabel(key)}${total ? ` · ${Math.round((current / total) * 100)}%` : ''}`);
+        }
+      });
+    } catch (error) {
+      lastError = error;
+      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 1200 * (attempt + 1)));
+    }
+  }
+
+  const detail = lastError instanceof Error ? lastError.message : '';
+  throw new Error(
+    /fetch|network|size|load/i.test(detail)
+      ? 'The AI model could not finish downloading. Check your connection, then try again.'
+      : 'The AI model could not process this image. Reload the page and try a smaller or simpler photo.'
+  );
 }
 
 function App() {
@@ -232,6 +308,23 @@ function App() {
   const [mobile, setMobile] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
+  const lenisRef = useRef<Lenis | null>(null);
+
+  // Smooth inertial scrolling. Skipped for reduced-motion users; falls back to native.
+  useEffect(() => {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const lenis = new Lenis({ duration: 1.1 });
+    lenisRef.current = lenis;
+    let frame = requestAnimationFrame(function raf(time: number) {
+      lenis.raf(time);
+      frame = requestAnimationFrame(raf);
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      lenis.destroy();
+      lenisRef.current = null;
+    };
+  }, []);
 
   // Favorites pinned state persisted locally
   const [favorites, setFavorites] = useState<string[]>(() => {
@@ -276,13 +369,12 @@ function App() {
   }, []);
 
   const visible = tools.filter((tool) => {
+    const group = groupOf(tool);
     const matchesCategory =
       category === 'All tools' ||
       (category === 'Favorites' && favorites.includes(tool.id)) ||
-      (category === 'PDF tools' && tool.category === 'PDF tools') ||
-      (category === 'Image tools' && tool.category === 'Image tools') ||
-      (category === 'Audio & Video' && ['audio', 'reverb', 'eq', '8d', 'gate', 'cutter', 'recorder', 'video', 'tiktok', 'livephoto', 'status_hd'].some((k) => tool.id.includes(k))) ||
-      (category === 'Dev & Security' && ['json', 'base64', 'code', 'hash', 'encrypt', 'svg', 'qr', 'metadata'].some((k) => tool.id.includes(k)));
+      category === group ||
+      (category === 'Audio & Video' && (group === 'Audio' || group === 'Video'));
 
     if (!matchesCategory) return false;
     return `${tool.name} ${tool.description} ${t(tool.name)} ${t(tool.description)} ${tool.formats || ''} ${tool.tag || ''}`
@@ -304,7 +396,9 @@ function App() {
   function browse(cat: string) {
     setCategory(cat);
     setMobile(false);
-    document.getElementById('tools')?.scrollIntoView({ behavior: 'smooth' });
+    const target = document.getElementById('tools');
+    if (lenisRef.current && target) lenisRef.current.scrollTo(target, { offset: -24 });
+    else target?.scrollIntoView({ behavior: 'smooth' });
   }
 
   const isHeroPdf = heroFile && (heroFile.type === 'application/pdf' || heroFile.name.toLowerCase().endsWith('.pdf'));
@@ -315,15 +409,53 @@ function App() {
     if (isModalOpen) {
       document.documentElement.classList.add('modal-open');
       document.body.classList.add('modal-open');
+      lenisRef.current?.stop();
     } else {
       document.documentElement.classList.remove('modal-open');
       document.body.classList.remove('modal-open');
+      lenisRef.current?.start();
     }
     return () => {
       document.documentElement.classList.remove('modal-open');
       document.body.classList.remove('modal-open');
     };
   }, [active, info, cmdOpen]);
+
+  const renderToolCard = (tool: Tool) => (
+    <button
+      key={tool.id}
+      className="tool-card"
+      data-group={groupOf(tool)}
+      onClick={() => openToolWithFiles(tool, [])}
+    >
+      <div className="card-top">
+        <span className="tool-icon">
+          <tool.icon size={22} strokeWidth={1.8} />
+        </span>
+        <div className="card-badges">
+          {tool.tag && <span className="tag">{t(tool.tag)}</span>}
+          <span className="card-format-tag">{tool.formats}</span>
+        </div>
+        <button
+          type="button"
+          className={`card-star-btn ${favorites.includes(tool.id) ? 'pinned' : ''}`}
+          title={favorites.includes(tool.id) ? t("Unpin from favorites") : t("Pin to favorites")}
+          aria-label={favorites.includes(tool.id) ? t("Unpin from favorites") : t("Pin to favorites")}
+          onClick={(e) => toggleFavorite(tool.id, e)}
+        >
+          <Star size={16} fill={favorites.includes(tool.id) ? 'currentColor' : 'none'} />
+        </button>
+      </div>
+      <h3>{t(tool.name)}</h3>
+      <p>{t(tool.description)}</p>
+      <div className="card-footer">
+        <span className="card-category">{groupOf(tool)}</span>
+        <span className="card-action-link">
+          {t('Open')} <ArrowRight size={14} />
+        </span>
+      </div>
+    </button>
+  );
 
   return (
     <>
@@ -339,8 +471,8 @@ function App() {
               {t("All tools")}
               <ChevronDown size={14} />
             </button>
-            <button onClick={() => browse('PDF tools')}>{t("PDF tools")}</button>
-            <button onClick={() => browse('Image tools')}>{t("Image tools")}</button>
+            <button onClick={() => browse('PDF & Docs')}>{t("PDF & Docs")}</button>
+            <button onClick={() => browse('Image & Photo')}>{t("Image & Photo")}</button>
             <button onClick={() => setInfo('How it works')}>{t("How it works")}</button>
             <button onClick={() => setInfo('About Xenn for all')}>{t("About")}</button>
           </nav>
@@ -706,34 +838,21 @@ function App() {
                     <span>{favorites.length}</span>
                   </button>
                 )}
-                <button
-                  className={category === 'PDF tools' ? 'selected' : ''}
-                  onClick={() => setCategory('PDF tools')}
-                >
-                  <Files size={15} /> {t("PDF & Docs")}
-                  <span>{tools.filter((t) => t.category === 'PDF tools').length}</span>
-                </button>
-                <button
-                  className={category === 'Image tools' ? 'selected' : ''}
-                  onClick={() => setCategory('Image tools')}
-                >
-                  <Image size={15} /> {t("Image & Photo")}
-                  <span>{tools.filter((t) => t.category === 'Image tools' && !['audio', 'reverb', 'eq', '8d', 'gate', 'cutter', 'recorder'].some((k) => t.id.includes(k))).length}</span>
-                </button>
-                <button
-                  className={category === 'Audio & Video' ? 'selected' : ''}
-                  onClick={() => setCategory('Audio & Video')}
-                >
-                  <Volume2 size={15} /> {t("Audio & Video")}
-                  <span>{tools.filter((t) => ['audio', 'reverb', 'eq', '8d', 'gate', 'cutter', 'recorder', 'video', 'tiktok', 'livephoto', 'status_hd'].some((k) => t.id.includes(k))).length}</span>
-                </button>
-                <button
-                  className={category === 'Dev & Security' ? 'selected' : ''}
-                  onClick={() => setCategory('Dev & Security')}
-                >
-                  <Code2 size={15} /> {t("Dev & Security")}
-                  <span>{tools.filter((t) => ['json', 'base64', 'code', 'hash', 'encrypt', 'svg', 'qr', 'metadata'].some((k) => t.id.includes(k))).length}</span>
-                </button>
+                {groupOrder.map((g) => (
+                  <button
+                    key={g}
+                    className={category === g ? 'selected' : ''}
+                    onClick={() => setCategory(g)}
+                  >
+                    {g === 'PDF & Docs' ? <Files size={15} />
+                      : g === 'Image & Photo' ? <Image size={15} />
+                      : g === 'Audio' ? <Volume2 size={15} />
+                      : g === 'Video' ? <Video size={15} />
+                      : <Code2 size={15} />}
+                    {t(g)}
+                    <span>{tools.filter((x) => groupOf(x) === g).length}</span>
+                  </button>
+                ))}
               </div>
               <span className="local-note">
                 <ShieldCheck size={15} />
@@ -786,44 +905,25 @@ function App() {
               </div>
             )}
 
-            <div className="tool-grid">
-              {visible.map((tool) => (
-                <button
-                  key={tool.id}
-                  className="tool-card"
-                  onClick={() => openToolWithFiles(tool, [])}
-                >
-                  <div className="card-top">
-                    <span className={`tool-icon ${tool.color}`}>
-                      <tool.icon size={22} strokeWidth={1.8} />
-                    </span>
-                    <div className="card-badges">
-                      {tool.tag && <span className="tag">{t(tool.tag)}</span>}
-                      <span className="card-format-tag">{tool.formats}</span>
+            {category === 'All tools' && !query ? (
+              groupOrder.map((group) => {
+                const groupTools = visible.filter((tool) => groupOf(tool) === group);
+                if (groupTools.length === 0) return null;
+                return (
+                  <section className="tool-group" key={group} data-group={group}>
+                    <div className="tool-group-head">
+                      <h3>{t(group)}</h3>
+                      <span className="tool-group-count">
+                        {groupTools.length} {groupTools.length === 1 ? t('tool') : t('tools')}
+                      </span>
                     </div>
-                    <button
-                      type="button"
-                      className={`card-star-btn ${favorites.includes(tool.id) ? 'pinned' : ''}`}
-                      title={favorites.includes(tool.id) ? t("Unpin from favorites") : t("Pin to favorites")}
-                      aria-label={favorites.includes(tool.id) ? t("Unpin from favorites") : t("Pin to favorites")}
-                      onClick={(e) => toggleFavorite(tool.id, e)}
-                    >
-                      <Star size={16} fill={favorites.includes(tool.id) ? 'currentColor' : 'none'} />
-                    </button>
-                  </div>
-                  <h3>{t(tool.name)}</h3>
-                  <p>{t(tool.description)}</p>
-                  <div className="card-footer">
-                    <span className="card-category">
-                      {tool.category === 'PDF tools' ? t('PDF TOOL') : t('IMAGE TOOL')}
-                    </span>
-                    <span className="card-action-link">
-                      Open <ArrowRight size={14} />
-                    </span>
-                  </div>
-                </button>
-              ))}
-            </div>
+                    <div className="tool-grid">{groupTools.map(renderToolCard)}</div>
+                  </section>
+                );
+              })
+            ) : (
+              <div className="tool-grid">{visible.map(renderToolCard)}</div>
+            )}
 
             {visible.length === 0 && (
               <div className="empty">
@@ -1922,19 +2022,8 @@ function ToolDialog({
         blob = new Blob([new Uint8Array(bytes)], { type: 'application/pdf' });
         name = `xenn-${tool.id}.pdf`;
       } else if (tool.id === 'background') {
-        setStatus('Loading AI model. First use may take a few minutes…');
-        const { removeBackground } = await import('@imgly/background-removal');
-        blob = await removeBackground(files[0], {
-          device: 'cpu',
-          model: 'isnet_quint8',
-          progress: (key, current, total) => {
-            setStatus(
-              `${key.startsWith('fetch') ? 'Downloading AI model' : 'Processing image'}${
-                total ? ` · ${Math.round((current / total) * 100)}%` : ''
-              }`
-            );
-          }
-        });
+        setStatus('Downloading the AI model. This happens once per browser session…');
+        blob = await removeImageBackground(files[0], setStatus);
         name = 'xenn-no-background.png';
       } else {
         const img = await loadImage(files[0]);
@@ -2020,7 +2109,7 @@ function ToolDialog({
         </div>
 
         <div className="workspace-heading">
-          <span className={`tool-icon ${tool.color}`}>
+          <span className="tool-icon" data-group={groupOf(tool)}>
             <tool.icon size={26} />
           </span>
           <div>

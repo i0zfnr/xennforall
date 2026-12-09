@@ -1369,6 +1369,8 @@ const ms: Record<string, string> = {
   'PDF & Docs': 'PDF & Dokumen',
   'Image': 'Imej',
   'Audio & Video': 'Audio & Video',
+  'Audio': 'Audio',
+  'Video': 'Video',
   'Dev & Security': 'Pembangun & Keselamatan',
   'Unpin from favorites': 'Nyahpin daripada kegemaran',
   'Pin to favorites': 'Pin ke kegemaran',

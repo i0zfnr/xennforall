@@ -1,6 +1,6 @@
 import { t } from "./i18n";
 import { useEffect, useState } from 'react';
-import { Check, SlidersHorizontal } from 'lucide-react';
+import { Check, ChevronsLeftRight, Scissors } from 'lucide-react';
 
 export function useBlobUrl(blob: Blob | undefined) {
   const [url, setUrl] = useState('');
@@ -52,12 +52,12 @@ export function BackgroundPreview({ file, result, busy, mode = 'background' }: {
     <section className="background-preview" aria-label={t(`${labels.done} preview`)} aria-busy={busy}>
       <div className="preview-heading">
         <span>
-          <SlidersHorizontal size={14} />{' '}
+          <Scissors size={14} />{' '}
           {busy ? t("Processing on your device…") : ready ? t(labels.done) : t("Original image preview")}
         </span>
         {ready && <Check size={16} />}
       </div>
-      <div className={`preview-stage ${busy ? 'is-processing' : ''} ${ready ? 'is-complete' : ''} ${revealing ? 'is-revealing' : ''}`}>
+      <div className={`preview-stage ${mode === 'background' ? 'cutout-stage' : ''} ${busy ? 'is-processing' : ''} ${ready ? 'is-complete' : ''} ${revealing ? 'is-revealing' : ''}`}>
         {originalUrl && (
           <img
             className="preview-original"
@@ -92,7 +92,7 @@ export function BackgroundPreview({ file, result, busy, mode = 'background' }: {
         )}
         {ready && split > 0 && split < 100 && (
           <div className="preview-divider" style={{ left: `${split}%` }} aria-hidden="true">
-            <span>↔</span>
+            <ChevronsLeftRight size={12} />
           </div>
         )}
         <div className="preview-label">
