@@ -429,7 +429,7 @@ function App() {
       onClick={() => openToolWithFiles(tool, [])}
     >
       <div className="card-top">
-        <span className="tool-icon">
+        <span className="tool-icon" data-group={groupOf(tool)}>
           <tool.icon size={22} strokeWidth={1.8} />
         </span>
         <div className="card-badges">
